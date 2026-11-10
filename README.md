@@ -63,7 +63,7 @@ docker compose down
 - **02 — Discover and traverse:** combine lexical and semantic retrieval, rerank candidates, and expand their relationships. Query context explains the differences between retrieval profiles.
 - **03 — Reuse what you know:** a conceptual memory-integration walkthrough; it does not call a memory service.
 
-**Run pipeline** shows individual stage previews. **Run full pipeline**, to the right of the last stage, executes one complete aggregation and compares its latency with the preview total. Hover or focus a graph box to highlight its outgoing connections.
+**Run pipeline** shows individual stage previews. **Run full pipeline**, to the right of the last stage, executes one complete aggregation and compares its latency with the preview total. Evolution 01 uses server-reported timings from separate execution-stat explains, with app time shown separately; evolution 02 retains app-observed timing. Hover or focus a graph box to highlight its outgoing connections.
 
 The Studio reads business data without modifying it. Retrieved rules are candidate evidence, not proof that they determined a recorded claim payment.
 
@@ -75,3 +75,4 @@ The Studio reads business data without modifying it. Retrieved rules are candida
 | [Data guide](docs/data-guide.md) | Document models, fixture inventory, and maintenance scripts. |
 | [Pricing scenarios](docs/pricing-scenarios.md) | Repeatable questions and evaluator checks for the optional legacy agent demo. |
 | [Development guide](docs/development.md) | Code structure, local development, testing, and optional legacy agents/memory. |
+| [Kanopy deployment](docs/kanopy-deployment.md) | Company demo configuration, verified launch progress, and remaining deployment steps. |

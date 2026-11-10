@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from .repository import plain
 from .retrieval import CASES, PROFILES, make_pipeline, shell
+from .timing import measure_server_timing
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/explorer")
@@ -194,6 +195,11 @@ def build_plan(body, claims, count):
         "candidateScope": "Curated traversal-strategy documents; effective-dated versions; no evaluator data",
         "executionMode": body.execution_mode,
         "executionNote": (
+            "Evolution 01 displays MongoDB operation timing from an additional executionStats explain for each query. It excludes the local app network hop; result-query app time is shown separately. Prefix timings include upstream work. "
+            if body.chapter == "known"
+            else ""
+        )
+        + (
             "Single-pass execution runs the full aggregation once. Only final results are materialized; earlier stages remain inspectable definitions. Elapsed time covers the whole pipeline, not graph-only time."
             if body.execution_mode == "single"
             else "Each stage preview executes its cumulative pipeline prefix independently. Preview times include repeated upstream work and are not additive stage timings."
@@ -373,14 +379,28 @@ async def run_plan(body: ExploreRequest, request: Request):
                         if len(rule_ids) != len(set(rule_ids)):
                             raise ValueError("Overlapping effective entry-point versions")
                     nodes = {str(n["_id"]) for row in rows for n in row.get("ruleGraph", [])}
+                    result_rows = plain(rows)
+                    # Preserve the observed result-query latency before running the
+                    # independent timing explain, so the two measurements stay separate.
+                    app_elapsed_ms = round((time.perf_counter() - started) * 1000)
+                    server_timing = None
+                    if body.chapter == "known":
+                        try:
+                            server_timing = await asyncio.to_thread(
+                                measure_server_timing, request.app.state.repo.db, stage["pipeline"]
+                            )
+                        except Exception as exc:
+                            log.warning("Server timing unavailable: %s", type(exc).__name__)
+                            server_timing = {"status": "unavailable", "elapsedMs": None}
                     event = {
                         "kind": "stage",
                         "id": stage["id"],
                         "status": "completed",
-                        "rows": plain(rows),
+                        "rows": result_rows,
                         "count": len(rows),
                         "graphNodes": len(nodes),
-                        "elapsedMs": round((time.perf_counter() - started) * 1000),
+                        "elapsedMs": app_elapsed_ms,
+                        "serverTiming": server_timing,
                         "timingScope": "full-pipeline" if single else "cumulative-prefix",
                     }
                     results.append(event)
@@ -418,6 +438,7 @@ async def run_plan(body: ExploreRequest, request: Request):
                             else "Independent cumulative previews; upstream stages execute repeatedly."
                         ),
                         "aggregationCalls": len(execution_stages),
+                        "explainCalls": len(execution_stages) if body.chapter == "known" else 0,
                         "elapsedMs": round((time.perf_counter() - run_started) * 1000),
                     }
                 )

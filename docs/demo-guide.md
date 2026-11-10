@@ -71,6 +71,17 @@ The panel compares the **sum of individual preview query times** against the **o
 
 The copied Compass pipeline always runs as one complete aggregation.
 
+### Evolution 01 timing
+
+Domain Entry Points uses MongoDB-reported **operation-wide execution time** as the primary latency. Each result query has an additional `explain` command with `verbosity: "executionStats"` for the same complete prefix. The server's `executionTimeMicros` counter is converted to milliseconds when available; `executionTimeMillis` is a lower-resolution fallback. The supported shapes are top-level execution stats or the first unsharded `$cursor` execution stats. On the verified deployment, that execution-stats counter measures the entire explain operation, including downstream graph work; the cursor stage's own estimate has a different scope.
+
+The UI reports the exact field used and shows normal result-query app time separately. It never sums nested stage estimates, substitutes app latency for missing database statistics, or uses a cursor stage estimate as a full-pipeline duration. Unsupported/sharded shapes and timing failures show **Unavailable** while retaining result rows. The database figures exclude the local app network hop but include server-side planning and execution waits; they are not CPU-only measurements.
+
+These are timings of **separate explain executions**, not the exact same executions that returned the rule documents. Plan-cache behavior and warmed data can affect them. Teaching mode performs two result aggregations plus two timing explains; the full button performs one result aggregation plus one timing explain. The comparison shows summed server operation times across previews versus the full pipeline's server operation time.
+
+Evolution 02 keeps its existing app-observed timing. Combined hybrid explain currently fails on the demo deployment, so no full hybrid database timing is invented or inferred from component timings.
+
+
 ## Context model and limits
 
 Section 01 now includes a selector for **Specialty Drug Dispensing Fee Cap** (`ruleId: 467618533fe0438a98b1dde4`), an isolated example excluded from entry points and curated hybrid strategies. Version 1 runs January 1 to May 1 with mock fee cap 150; version 2 runs May 1 to September 1 with cap 125; version 3 runs from September 1 onward with cap 100. End dates are exclusive, and the previous versions' end dates are closed at the next start date. Section 01 is labeled **Versioned rule content**. Section 02 is labeled **Versioned rule relationships** and shows a compact relationship diagram instead of full rule documents: choose MAC version 2 or 3, inspect direct links, and optionally expand the linked chains. Individual calculations and raw rule fields stay in section 01. The collection now has 3,021 documents, with the same 31 curated strategy versions.

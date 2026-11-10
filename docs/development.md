@@ -10,6 +10,7 @@ Use the [root README](../README.md) for Docker setup and environment configurati
 | `src/context_knowledge_graph/explorer.py` | Studio catalog, request validation, stage plans, and streamed read-only previews. |
 | `src/context_knowledge_graph/retrieval.py` | Shared hybrid profiles, glossary/context steering, and Compass serialization. |
 | `src/context_knowledge_graph/repository.py` | Atlas access, evidence records, source verification, and legacy context enrichment. |
+| `src/context_knowledge_graph/timing.py` | Extract operation-wide server timing from supported execution-stat explains; reject stage estimates and unknown scopes. |
 | `src/context_knowledge_graph/config.py` | Configuration and local environment loading. |
 | `web/src/main.jsx`, `web/src/CapabilityGuide.jsx` | Studio UI, document/relationship inspectors, and capability framing. |
 | `web/src/legacy.jsx` | Earlier agent workflow and generated business explanation diagrams. |
@@ -50,7 +51,7 @@ npx playwright test tests/pipeline.spec.js
 
 Playwright is configured to use installed Google Chrome. Studio browser checks use real Atlas retrieval, including embeddings and reranking. The legacy hover test intercepts its investigation endpoint with a browser-only fixture. The separate `tests/explorer.spec.js` suite includes a real Atlas/model investigation that can update synthetic context.
 
-The current baseline was checked on October 29, 2026: **42 backend tests and ten Studio browser tests passed**, alongside lint, frontend build, and Docker checks. This includes purpose/date prefiltering, optional ANN, one-aggregation execution, discovery-only query context, preserved teaching results, and latency comparison arithmetic. Six hybrid comparisons preserved the pre-change top-20 result sets and first ten candidates; ANN matched filtered exact top-20 results in all six small-fixture comparisons. These are dated observations, not guarantees about a larger deployment or a vector-only recall benchmark.
+The current baseline was checked on October 30, 2026: **54 backend tests and eleven Studio browser tests passed**, alongside lint, frontend build, and Docker checks. This includes purpose/date prefiltering, optional ANN, one-aggregation execution, discovery-only query context, preserved teaching results, latency comparison arithmetic, and evolution 01 server-operation timing with explicit explain overhead. Six hybrid comparisons preserved the pre-change top-20 result sets and first ten candidates; ANN matched filtered exact top-20 results in all six small-fixture comparisons. These are dated observations, not guarantees about a larger deployment or a vector-only recall benchmark.
 
 A separate read-only evidence smoke check is available:
 
@@ -101,3 +102,10 @@ Cancellation/timeouts do not undo context writes that already completed. Runtime
 Shared retrieval uses purpose/date prefilters inside Vector Search with a fixed 50-result branch budget. `vector_mode` selects `exact` (default) or `ann`; `num_candidates` defaults to 1,000 for ANN. The main UI always sends `execution_mode: "preview"` for teaching runs. A separate **Run full pipeline** button sends `execution_mode: "single"` and records the final aggregation latency separately, preserving teaching rows and timings. The comparison uses summed preview query times versus the full aggregation time, supports either timing direction, and resets on query changes. Single-pass API streams mark intermediate stages as included without supplying rows or stage timings; the final event reports one aggregation and total pipeline elapsed time. Existing rerank limits remain 20 hybrid candidates → first 10 reranked → top 3 graph seeds.
 
 Search-index migration and result comparison are explicit CLI operations documented in the [demo guide](demo-guide.md#reproduce-the-retrieval-comparison). They are never triggered by opening the UI. Ordinary rule traversal and entry-point indexes are separate from the Search indexes.
+
+
+## Database timing in evolution 01
+
+Known-entry-point runs retain `elapsedMs` for the normal result-query app timing, measured before any explain. A separate bounded execution-stat explain supplies `serverTiming` (`elapsedMs`, `source`, `resolution`, `measurement`, and `scope`) for each completed stage. Completion events report `explainCalls` separately from result `aggregationCalls`. Only evolution 01 requests these diagnostics; hybrid behavior is unchanged.
+
+Operation counters prefer microsecond precision, support millisecond counters with their stated resolution, and reject unsupported sharded layouts, failed stats, invalid numeric values, or estimate-only output. Explain failure does not discard result rows or leak server exception details. The UI's primary domain comparison never falls back to app timing. This is an additional explain execution, not same-run profiling; no database profiling setting is changed.

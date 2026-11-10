@@ -1,0 +1,41 @@
+replicaCount: 1
+
+# The existing production Dockerfile starts Uvicorn on 0.0.0.0:8000.
+service:
+  port: 80
+  targetPort: 8000
+
+ingress:
+  enabled: true
+  hosts:
+    - context-knowledge-graph.sa-demo.staging.corp.mongodb.com
+
+probes:
+  enabled: true
+  path: /api/health
+  liveness:
+    initialDelaySeconds: 15
+    timeoutSeconds: 5
+  readiness:
+    initialDelaySeconds: 5
+    timeoutSeconds: 5
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    cpu: '1'
+    memory: 1Gi
+
+env:
+  CONTEXT_KNOWLEDGE_GRAPH_DATABASE: aira_context_demo
+  CONTEXT_KNOWLEDGE_GRAPH_LEXICAL_INDEX: aira_rules_lexical
+  CONTEXT_KNOWLEDGE_GRAPH_DEMO_MODE: 'true'
+  CONTEXT_KNOWLEDGE_GRAPH_USE_LLM: 'false'
+  CONTEXT_KNOWLEDGE_GRAPH_CONTEXT_WRITES: 'false'
+  CONTEXT_KNOWLEDGE_GRAPH_MAX_CONCURRENT_RUNS: '4'
+  CONTEXT_KNOWLEDGE_GRAPH_RUN_TIMEOUT_SECONDS: '180'
+
+envSecrets:
+  CONTEXT_KNOWLEDGE_GRAPH_MONGODB_URI: context-knowledge-graph-secret

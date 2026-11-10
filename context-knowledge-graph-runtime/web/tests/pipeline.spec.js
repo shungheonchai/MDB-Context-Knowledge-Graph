@@ -236,10 +236,10 @@ test('full pipeline button compares latency without replacing teaching results',
   const comparison=page.getByRole('region',{name:'Pipeline latency comparison'});
   const previewMs=runs[0].events.filter(e=>e.status==='completed').reduce((sum,e)=>sum+e.elapsedMs,0);
   const fullMs=runs[1].events.find(e=>e.status==='completed').elapsedMs;
-  await expect(comparison.locator('strong').nth(0)).toHaveText(`${previewMs} ms`);
-  await expect(comparison.locator('strong').nth(1)).toHaveText(`${fullMs} ms`);
+  await expect(comparison.locator('strong').nth(0)).toHaveText(`${new Intl.NumberFormat('en-US',{maximumFractionDigits:3}).format(previewMs)} ms`);
+  await expect(comparison.locator('strong').nth(1)).toHaveText(`${new Intl.NumberFormat('en-US',{maximumFractionDigits:3}).format(fullMs)} ms`);
   const difference=previewMs-fullMs;
-  await expect(comparison.locator('strong').nth(2)).toHaveText(difference===0?'Same time':`${Math.abs(difference)} ms ${difference>0?'less':'more'}`);
+  await expect(comparison.locator('strong').nth(2)).toHaveText(difference===0?'Same time':`${new Intl.NumberFormat('en-US',{maximumFractionDigits:3}).format(Math.abs(difference))} ms ${difference>0?'less':'more'}`);
   await page.getByLabel('Demo question').selectOption('charge25');
   await page.getByLabel('Vector search mode').selectOption('ann');
   await expect(comparison.locator('strong').nth(0)).toHaveText('—');
@@ -284,4 +284,47 @@ test('query context is discovery-only and explains each profile using actual sig
   await page.getByRole('button',{name:/Domain entry points/}).click();
   await expect(page.getByRole('button',{name:'Query context',exact:true})).toHaveCount(0);
   await expect(page.locator('.context-pane')).toHaveCount(0);
+});
+
+test('domain entry points use server operation timing and never fall back to app latency',async ({page})=>{
+  test.setTimeout(120000);
+  const runs=[];
+  page.on('response',async response=>{
+    if(response.url().endsWith('/api/explorer/run'))runs.push((await response.text()).trim().split('\n').map(JSON.parse));
+  });
+  const format=value=>`${new Intl.NumberFormat('en-US',{maximumFractionDigits:3}).format(value)} ms`;
+  await open(page);
+  await run(page);
+  await expect.poll(()=>runs.length).toBe(1);
+  const previews=runs[0].filter(e=>e.status==='completed');
+  expect(previews.map(e=>e.id)).toEqual(['match','graph']);
+  for(const event of previews){
+    expect(event.serverTiming.status).toBe('available');
+    expect(event.serverTiming.measurement).toBe('separate-explain-execution');
+    expect(event.serverTiming.scope).toBe('server-operation');
+    expect(event.serverTiming.source).toMatch(/executionStats.executionTime(Micros|Millis)$/);
+  }
+  expect(runs[0].find(e=>e.kind==='complete').explainCalls).toBe(2);
+  const comparison=page.getByRole('region',{name:'Pipeline latency comparison'});
+  const previewMs=previews.reduce((sum,e)=>sum+e.serverTiming.elapsedMs,0);
+  await expect(comparison.locator('strong').nth(0)).toHaveText(format(previewMs));
+  await expect(page.locator('.timing-source')).toContainText('separate explain execution');
+  await expect(page.locator('.stage-step.completed').first()).toContainText(' DB');
+  await page.getByRole('button',{name:'Run full pipeline',exact:true}).click();
+  await expect.poll(()=>runs.length).toBe(2);
+  await expect(page.getByRole('button',{name:'Run full pipeline',exact:true})).toBeEnabled();
+  const full=runs[1].find(e=>e.status==='completed');
+  expect(full.serverTiming.status).toBe('available');
+  expect(runs[1].find(e=>e.kind==='complete').explainCalls).toBe(1);
+  await expect(comparison.locator('strong').nth(1)).toHaveText(format(full.serverTiming.elapsedMs));
+  await expect(comparison).toContainText('App-observed query:');
+  await expect(comparison).toContainText('1 result query + 1 timing explain');
+  await page.screenshot({path:'../data/domain-database-timing.png',fullPage:true});
+  const missing=runs[0].map(event=>event.status==='completed'?{...event,elapsedMs:12345,serverTiming:{status:'unavailable',elapsedMs:null}}:event);
+  await page.route('**/api/explorer/run',route=>route.fulfill({contentType:'application/x-ndjson',body:missing.map(e=>JSON.stringify(e)).join('\n')+'\n'}));
+  await run(page);
+  await expect(comparison.locator('strong').nth(0)).toHaveText('Unavailable');
+  await expect(comparison.locator('strong').nth(2)).toHaveText('—');
+  await expect(page.locator('.timing-source')).toContainText('Server timing unavailable');
+  await expect(page.locator('.result-row')).toHaveCount(5);
 });

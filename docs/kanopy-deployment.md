@@ -59,6 +59,12 @@ team already has access. A separate `kanopy` Git remote preserves the personal `
 The runtime Secret is created. The intended URL still requires a successful Drone
 build, rollout, and hosted functional verification.
 
+Source commit `1c4539d` was pushed successfully to company `main`. Drone activation
+is confirmed. All three repository secrets are visible in Drone with pull-request
+exposure disabled. The setup helper initially reported a false verification failure
+because Drone omits false boolean fields; `scripts/configure_kanopy_drone.py` now
+accepts that documented response shape. No secret reconfiguration is required.
+
 ## Continue after the repository is available
 
 1. Add the approved company URL as a separate remote named `kanopy`, preserving

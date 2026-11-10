@@ -56,16 +56,43 @@ The approved company repository is
 It was created empty, the authenticated user has admin access, and the `everyone`
 team already has access. A separate `kanopy` Git remote preserves the personal `origin`.
 
-The runtime Secret is created. The intended URL still requires a successful Drone
-build, rollout, and hosted functional verification.
+## Deployment result — November 10, 2026
 
-Source commit `1c4539d` was pushed successfully to company `main`. Drone activation
-is confirmed. All three repository secrets are visible in Drone with pull-request
-exposure disabled. The setup helper initially reported a false verification failure
-because Drone omits false boolean fields; `scripts/configure_kanopy_drone.py` now
-accepts that documented response shape. No secret reconfiguration is required.
+- [Drone build #1](https://drone.corp.mongodb.com/10gen/SA-Context-Knowledge-Graph/1)
+  passed for commit `af5f5294184bae184b24b73c62a8c853ce6f1036`.
+- Deployment `context-knowledge-graph-web-app` rolled out successfully with one
+  available replica, zero restarts at verification, and image
+  `795250896452.dkr.ecr.us-east-1.amazonaws.com/sa-demo/context-knowledge-graph:git-af5f529`.
+- Drone activation and all three repository secrets are confirmed. Pull-request
+  exposure is disabled for every secret. The helper's initial metadata check was
+  too strict: Drone omits false boolean fields. That verifier is corrected; the
+  credential writes had succeeded and do not need to be repeated.
+- Direct pod requests to `/api/health` and `/api/config` return HTTP 200.
+- The ingress redirects unauthenticated requests to company Okta sign-in. Do not
+  count that login page's HTTP 200 as an application check.
+- Atlas connectivity succeeded after the user added the documented staging NAT
+  addresses to the Atlas project's IP Access List.
+- Deployed-pod verification returned HTTP 200 for `/`, `/api/health`, `/api/config`,
+  `/api/claims`, and `/api/explorer/catalog`. Claims returned 73 synthetic records;
+  database is `aira_context_demo`, LLM is disabled, and context writes are disabled.
+- The known-rule full pipeline completed with 5 seed documents and 10 connected
+  rule versions (one aggregation and one separate timing explain).
+- The discover full pipeline, including hybrid retrieval and native reranking,
+  completed with 3 seed documents and 8 connected rule versions (one aggregation).
+- These functional checks ran inside the deployed pod against its HTTP server,
+  exercising Kanopy-to-Atlas connectivity. The unauthenticated external ingress
+  was separately confirmed to redirect to company sign-in; an authenticated
+  browser interaction was not part of these automated checks.
 
-## Continue after the repository is available
+**Demo URL:** https://context-knowledge-graph.sa-demo.staging.corp.mongodb.com
+
+The [authoritative Kanopy staging NAT list](https://github.com/10gen/kanopy-docs/blob/master/docs/production/cluster_whitelists.md)
+contains `35.174.21.138/32`, `35.174.112.8/32`, and `35.170.235.251/32`.
+All three are needed because outbound connections can use the staging cluster's
+NAT gateways. Each `/32` allows just one address. These entries permit network
+reachability; Atlas database authentication and TLS remain required.
+
+## Release procedure
 
 1. Add the approved company URL as a separate remote named `kanopy`, preserving
    the current personal `origin`. Inspect the company remote before pushing, so

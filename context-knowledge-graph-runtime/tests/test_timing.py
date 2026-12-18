@@ -6,7 +6,6 @@ from pymongo.errors import OperationFailure
 
 from context_knowledge_graph.api import create_app
 from context_knowledge_graph.explorer import build_plan
-from context_knowledge_graph.memory import OptionalMemory
 from context_knowledge_graph.timing import explain_timing
 
 
@@ -99,7 +98,7 @@ def test_domain_pipeline_timing_explains_are_separate_from_result_queries(
     monkeypatch.setattr("context_knowledge_graph.explorer.prepare", prepare)
     monkeypatch.setattr(type(repo.db.rulesSets), "aggregate", aggregate)
     monkeypatch.setattr(type(repo.db), "command", command)
-    with TestClient(create_app(settings, repo, OptionalMemory(settings))) as client:
+    with TestClient(create_app(settings, repo)) as client:
         response = client.post(
             "/api/explorer/run", json={"chapter": "known", "execution_mode": mode}
         )
@@ -130,7 +129,7 @@ def test_explain_failure_keeps_domain_results_without_leaking_details(repo, sett
         raise OperationFailure("SECRET_PROVIDER_DETAILS")
 
     monkeypatch.setattr(type(repo.db), "command", command)
-    with TestClient(create_app(settings, repo, OptionalMemory(settings))) as client:
+    with TestClient(create_app(settings, repo)) as client:
         response = client.post("/api/explorer/run", json={"chapter": "known"})
     events = [json.loads(line) for line in response.text.splitlines()]
     assert events[-1]["kind"] == "complete"

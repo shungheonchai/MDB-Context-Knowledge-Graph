@@ -13,6 +13,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from .indexes import find_plan
+from .profiling import profile_discover, profile_known
 from .repository import plain
 from .retrieval import CASES, PROFILES, make_pipeline, shell
 from .timing import measure_server_timing
@@ -33,10 +35,17 @@ class ExploreRequest(BaseModel):
     execution_mode: Literal["preview", "single"] = "preview"
     vector_mode: Literal["exact", "ann"] = "exact"
     num_candidates: int = Field(default=1000, ge=50, le=10000)
+    # The Studio UI turns this off because /profile measures the same pipeline per stage.
+    server_timing: bool = True
 
 
 def interval(date):
     return {"effStartDate": {"$lte": date}, "effEndDate": {"$gt": date}}
+
+
+def entry_filter(domain, date):
+    """Served by rule_entry_points_by_domain_and_dates (equality fields, then the date range)."""
+    return {"ruleDomain": domain, "entryPoint": True, **interval(date)}
 
 
 def graph_stages(date, depth):
@@ -84,15 +93,12 @@ def build_plan(body, claims, count):
     case = next(c for c in CASES if c["id"] == body.case_id) | {"question": body.question}
     stages, config = [], {}
     if body.chapter == "known":
-        pipeline = [
-            {"$match": {"ruleDomain": body.domain, "entryPoint": True, **interval(date)}},
-            {"$sort": {"ruleName": 1, "version": -1, "_id": 1}},
-        ]
+        pipeline = [{"$match": entry_filter(body.domain, date)}]
         stages.append(
             describe_stage(
                 "match",
                 "$match",
-                "Discover all designated entry points for the selected domain and effective date. No rule ID is supplied. This deterministic domain filter does not interpret the question; hybrid retrieval adds question-specific selection in the next evolution.",
+                "Discover all designated entry points for the selected domain and effective date. No rule ID is supplied. This deterministic domain filter does not interpret the question; hybrid search adds question-specific selection in the next chapter.",
                 "Selected rule domain + entryPoint flag + effective date",
                 "All applicable domain entry-point versions",
                 deepcopy(pipeline),
@@ -117,6 +123,14 @@ def build_plan(body, claims, count):
                 "$set": {
                     "fusionDetails": {"$meta": "scoreDetails"},
                     "fusionScore": {"$meta": "score"},
+                }
+            },
+            # Record each candidate's fused position so the final seeds can show
+            # "hybrid #x -> reranked #y" from a single execution.
+            {
+                "$setWindowFields": {
+                    "sortBy": {"fusionScore": -1},
+                    "output": {"hybridRank": {"$documentNumber": {}}},
                 }
             },
         ]
@@ -195,7 +209,7 @@ def build_plan(body, claims, count):
         "candidateScope": "Curated traversal-strategy documents; effective-dated versions; no evaluator data",
         "executionMode": body.execution_mode,
         "executionNote": (
-            "Evolution 01 displays MongoDB operation timing from an additional executionStats explain for each query. It excludes the local app network hop; result-query app time is shown separately. Prefix timings include upstream work. "
+            "Entry-point runs display MongoDB operation timing from an additional executionStats explain for each query. It excludes the local app network hop; result-query app time is shown separately. Prefix timings include upstream work. "
             if body.chapter == "known"
             else ""
         )
@@ -207,60 +221,32 @@ def build_plan(body, claims, count):
     }
 
 
+STRATEGY_SCOPE = {"purpose": "traversal-strategy"}
+FEE_CAP_RULE = "467618533fe0438a98b1dde4"
+MAC_RULE = "467618533fe0438a98b1dde8"
+
+
+def parse_day(text):
+    try:
+        return datetime.fromisoformat(text).replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        raise ValueError("Use a YYYY-MM-DD date") from None
+
+
+def object_id(text):
+    if not ObjectId.is_valid(text):
+        raise ValueError("Unknown rule id")
+    return ObjectId(text)
+
+
 def catalog(repo):
     collection = repo.db.rulesSets
-    total = collection.count_documents({})
-    curated = collection.count_documents({"purpose": "traversal-strategy"})
     entry = list(
         collection.find(
             {"entryPoint": True},
-            {
-                "ruleId": 1,
-                "ruleName": 1,
-                "ruleDomain": 1,
-                "version": 1,
-                "effStartDate": 1,
-                "effEndDate": 1,
-            },
+            {"ruleId": 1, "ruleName": 1, "ruleDomain": 1, "version": 1},
         ).sort("ruleName", 1)
-    )
-    rule_versions = list(
-        collection.find({"ruleId": ObjectId("467618533fe0438a98b1dde4")}).sort("version", 1)
-    )
-    rule_example = rule_versions[0] if rule_versions else None
-    mac = list(collection.find({"ruleId": ObjectId("467618533fe0438a98b1dde8")}).sort("version", 1))
-    relationship_versions = []
-    for version in mac:
-        graph = list(
-            collection.aggregate(
-                [
-                    {"$match": {"_id": version["_id"]}},
-                    *graph_stages(version["effStartDate"], 5),
-                    {
-                        "$project": {
-                            "ruleGraph.ruleId": 1,
-                            "ruleGraph.ruleName": 1,
-                            "ruleGraph.ruleDomain": 1,
-                            "ruleGraph.version": 1,
-                            "ruleGraph.relationships": 1,
-                            "ruleGraph.depth": 1,
-                        }
-                    },
-                ],
-                maxTimeMS=15000,
-            )
-        )
-        relationship_versions.append(
-            {
-                "version": version["version"],
-                "effStartDate": version["effStartDate"],
-                "effEndDate": version["effEndDate"],
-                "ruleId": version["ruleId"],
-                "ruleName": version["ruleName"],
-                "directLinks": len(version.get("relationships", [])),
-                "nodes": graph[0]["ruleGraph"] if graph else [],
-            }
-        )
+    )  # rule_entry_points_by_name supplies the order
     indexes = [
         {
             "name": i["name"],
@@ -270,40 +256,163 @@ def catalog(repo):
         }
         for i in collection.list_search_indexes()
     ]
-    operational = repo.db.claims.find_one({"_id": "demo-claim-prior", "provenance.synthetic": True})
-    context = repo.db.claims_context.find_one({"_id": "demo-claim-prior"})
+    stored = list(
+        repo.db.rule_strategies.find(
+            {}, {"claimRef": 1, "status": 1, "nodes": {"$size": "$nodes"}}
+        ).sort("claimRef", 1)
+    )
+    case_claims = [claim for case in CASES for claim in case["claim_ids"]]
     return plain(
         {
             "database": repo.db.name,
             "collection": "rulesSets",
-            "totalRules": total,
-            "curatedRules": curated,
+            "totalRules": collection.estimated_document_count(),
+            "curatedRules": collection.count_documents(STRATEGY_SCOPE),
             "entryPoints": entry,
-            "sampleRule": rule_example,
-            "ruleVersionExamples": rule_versions,
-            "versionExamples": relationship_versions,
             "indexes": indexes,
             "cases": CASES,
             "profiles": PROFILES,
-            "rawExample": operational,
-            "contextExample": context,
-            "memoryHandoff": {
-                "status": "conceptual",
-                "owner": "Coworker's memory demo",
-                "steps": [
-                    "Semantic / episodic cache",
-                    "Procedural memory",
-                    "Hybrid search",
-                    "$rerank",
-                    "$graphLookup",
-                ],
-                "contract": [
-                    "Cache key includes claim identity, authorization scope, effective date, question intent, and source/rule versions.",
-                    "A cache hit reuses attributed evidence only when applicable and fresh; a miss continues to the investigation procedure.",
-                    "Procedural memory supplies an approved procedure and rule references. It does not change rule authority or replace claim-specific facts.",
-                    "Carry selected rule IDs/versions, source references, missing evidence, and outcome back to the memory demo.",
-                ],
+            "featuredRules": {"feeCap": FEE_CAP_RULE, "mac": MAC_RULE},
+            "contextClaims": [
+                {"claimId": s["claimRef"], "status": s.get("status"), "rules": s["nodes"]}
+                for s in stored
+            ]
+            + [{"claimId": c, "status": None, "rules": 0} for c in case_claims],
+        }
+    )
+
+
+def map_filter(date):
+    """Each $or branch has its own partial index: rule_strategies_by_dates, rule_entry_points_by_name."""
+    return {"$or": [{**STRATEGY_SCOPE, **interval(date)}, {"entryPoint": True, **interval(date)}]}
+
+
+def rule_map(repo, date):
+    """Curated rules and entry points in force on the date, with declared links (the map)."""
+    collection = repo.db.rulesSets
+    started = time.perf_counter()
+    docs = list(
+        collection.find(
+            map_filter(date),
+            {
+                "ruleId": 1,
+                "ruleName": 1,
+                "ruleDomain": 1,
+                "ruleType": 1,
+                "version": 1,
+                "entryPoint": 1,
+                "effStartDate": 1,
+                "effEndDate": 1,
+                "relationships": 1,
             },
+        )
+    )
+    counts = {
+        row["_id"]: row["n"]
+        for row in collection.aggregate(
+            [
+                {"$match": {"ruleId": {"$in": [d["ruleId"] for d in docs]}}},
+                {"$group": {"_id": "$ruleId", "n": {"$sum": 1}}},
+            ]
+        )
+    }
+    elapsed = round((time.perf_counter() - started) * 1000)
+    in_force = {d["ruleId"] for d in docs}
+    nodes = [
+        {
+            "id": str(d["ruleId"]),
+            "name": d["ruleName"],
+            "domain": d["ruleDomain"],
+            "ruleType": d.get("ruleType"),
+            "version": d.get("version"),
+            "versions": counts.get(d["ruleId"], 1),
+            "entryPoint": bool(d.get("entryPoint")),
+            "effStartDate": d["effStartDate"],
+            "effEndDate": d["effEndDate"],
+        }
+        for d in sorted(docs, key=lambda d: d["ruleName"])
+    ]
+    links = [
+        {"source": str(d["ruleId"]), "target": str(r["targetRuleId"]), "type": r["relationship"]}
+        for d in docs
+        for r in d.get("relationships", [])
+        if r["targetRuleId"] in in_force
+    ]
+    return plain({"asOf": date, "nodes": nodes, "links": links, "elapsedMs": elapsed})
+
+
+def rule_versions(repo, rule_id):
+    """All effective-dated versions of one rule, oldest first, with link target names."""
+    # Versions never overlap, so effEndDate order equals effStartDate order and follows
+    # rule_graph_by_id_and_dates without an in-memory sort.
+    docs = list(repo.db.rulesSets.find({"ruleId": rule_id}).sort("effEndDate", 1))
+    if not docs:
+        raise LookupError("Unknown rule")
+    targets = {r["targetRuleId"] for d in docs for r in d.get("relationships", [])}
+    names = {
+        t["ruleId"]: t["ruleName"]
+        for t in repo.db.rulesSets.find(
+            {"ruleId": {"$in": list(targets)}}, {"ruleId": 1, "ruleName": 1}
+        )
+    }
+    for doc in docs:
+        for link in doc.get("relationships", []):
+            link["targetName"] = names.get(link["targetRuleId"])
+    return plain(
+        {
+            "ruleId": rule_id,
+            "ruleName": docs[-1]["ruleName"],
+            "domain": docs[-1].get("ruleDomain"),
+            "versions": docs,
+        }
+    )
+
+
+def stored_context(repo, claim_id):
+    """CAG: exact-key lookup of a claim's stored investigation context. No search, no traversal."""
+    query = {"claimRef": claim_id}
+    projection = {
+        "claimRef": 1,
+        "strategyId": 1,
+        "status": 1,
+        "entryRuleIds": 1,
+        "nodes.ruleId": 1,
+        "nodes.ruleName": 1,
+        "nodes.version": 1,
+        "edges": 1,
+        "investigationOrder": 1,
+        "evidenceRequirements": 1,
+        "blockers": 1,
+        "executionStatus": 1,
+    }
+    started = time.perf_counter()
+    doc = repo.db.rule_strategies.find_one(query, projection)
+    elapsed = round((time.perf_counter() - started) * 1000, 1)
+    plan = None
+    try:
+        plan = find_plan(
+            repo.db.command(
+                "explain",
+                {"find": "rule_strategies", "filter": query, "projection": projection, "limit": 1},
+                verbosity="executionStats",
+            )
+        )
+    except Exception as exc:
+        log.warning("Context explain unavailable: %s", type(exc).__name__)
+    claim = repo.db.claims.find_one(
+        {"_id": claim_id, "provenance.synthetic": True},
+        {"serviceDate": 1, "status": 1, "adjudication.memberPaidCents": 1},
+    )
+    return plain(
+        {
+            "claimId": claim_id,
+            "claimFound": claim is not None,
+            "claim": claim,
+            "hit": doc is not None,
+            "context": doc,
+            "query": f"db.rule_strategies.findOne({{ claimRef: {json.dumps(claim_id)} }})",
+            "elapsedMs": elapsed,
+            "plan": plan,
         }
     )
 
@@ -318,7 +427,7 @@ async def prepare(repo, body):
     )
     if not all(claims):
         raise ValueError("Selected synthetic demo claims are unavailable")
-    count = await asyncio.to_thread(repo.db.rulesSets.count_documents, {})
+    count = await asyncio.to_thread(repo.db.rulesSets.estimated_document_count)
     return build_plan(body, claims, count)
 
 
@@ -331,6 +440,84 @@ async def get_catalog(request: Request):
         raise HTTPException(
             503, "Atlas rule catalog is unavailable. Check the connection."
         ) from None
+
+
+@router.get("/map")
+async def get_map(request: Request, as_of: str = "2026-10-15"):
+    try:
+        date = parse_day(as_of)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    try:
+        return await asyncio.to_thread(rule_map, request.app.state.repo, date)
+    except Exception as exc:
+        log.warning("Explorer map: %s", type(exc).__name__)
+        raise HTTPException(503, "Atlas rule map is unavailable. Check the connection.") from None
+
+
+@router.get("/map/plan")
+async def get_map_plan(request: Request, as_of: str = "2026-10-15"):
+    try:
+        date = parse_day(as_of)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    try:
+        report = await asyncio.to_thread(
+            request.app.state.repo.db.command,
+            "explain",
+            {"find": "rulesSets", "filter": map_filter(date)},
+            verbosity="executionStats",
+        )
+    except Exception as exc:
+        log.warning("Explorer map plan: %s", type(exc).__name__)
+        raise HTTPException(503, "Query plan is unavailable. Check the connection.") from None
+    return plain(
+        {
+            "asOf": date,
+            "filter": shell(map_filter(date)),
+            **find_plan(report),
+        }
+    )
+
+
+@router.post("/profile")
+async def get_profile(body: ExploreRequest, request: Request):
+    """Per-stage latency for the pipeline a run executed (see profiling.py for method)."""
+    if request.app.state.capacity.locked():
+        raise HTTPException(429, "Another set of demonstrations is running. Retry shortly.")
+    try:
+        plan = await prepare(request.app.state.repo, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    profiler = profile_known if body.chapter == "known" else profile_discover
+    try:
+        async with request.app.state.capacity:
+            result = await asyncio.to_thread(profiler, request.app.state.repo.db, plan["pipeline"])
+    except Exception as exc:
+        log.warning("Explorer profile: %s", type(exc).__name__)
+        raise HTTPException(
+            503, "Stage timings are unavailable. The results above are unaffected."
+        ) from None
+    return plain(result)
+
+
+@router.get("/rules/{rule_id}/versions")
+async def get_rule_versions(rule_id: str, request: Request):
+    try:
+        return await asyncio.to_thread(rule_versions, request.app.state.repo, object_id(rule_id))
+    except (ValueError, LookupError):
+        raise HTTPException(404, "Unknown rule") from None
+
+
+@router.get("/context/{claim_id}")
+async def get_stored_context(claim_id: str, request: Request):
+    if not 1 <= len(claim_id) <= 150:
+        raise HTTPException(400, "Unknown claim")
+    try:
+        return await asyncio.to_thread(stored_context, request.app.state.repo, claim_id)
+    except Exception as exc:
+        log.warning("Explorer context: %s", type(exc).__name__)
+        raise HTTPException(503, "Stored context is unavailable. Check the connection.") from None
 
 
 @router.post("/prepare")
@@ -384,7 +571,7 @@ async def run_plan(body: ExploreRequest, request: Request):
                     # independent timing explain, so the two measurements stay separate.
                     app_elapsed_ms = round((time.perf_counter() - started) * 1000)
                     server_timing = None
-                    if body.chapter == "known":
+                    if body.chapter == "known" and body.server_timing:
                         try:
                             server_timing = await asyncio.to_thread(
                                 measure_server_timing, request.app.state.repo.db, stage["pipeline"]
@@ -438,7 +625,9 @@ async def run_plan(body: ExploreRequest, request: Request):
                             else "Independent cumulative previews; upstream stages execute repeatedly."
                         ),
                         "aggregationCalls": len(execution_stages),
-                        "explainCalls": len(execution_stages) if body.chapter == "known" else 0,
+                        "explainCalls": len(execution_stages)
+                        if body.chapter == "known" and body.server_timing
+                        else 0,
                         "elapsedMs": round((time.perf_counter() - run_started) * 1000),
                     }
                 )

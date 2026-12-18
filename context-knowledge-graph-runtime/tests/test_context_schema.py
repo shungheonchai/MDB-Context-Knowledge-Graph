@@ -1,7 +1,6 @@
 from copy import deepcopy
 
 import pytest
-from test_workflow import investigate
 
 from context_knowledge_graph.context_schema import (
     mirror_document,
@@ -64,28 +63,3 @@ def test_reference_rewrite_preserves_evidence_hash_values():
     )
     assert result["evidenceHashes"] == {"demo.claims_context/x#source:t": "hash-value"}
     assert original["evidenceHashes"].get("demo.claims_context/context-x#source:t") == "hash-value"
-
-
-async def test_runtime_writes_root_source_fields_without_wrapper(repo, settings):
-    before = deepcopy(repo.db.claims.find_one({"_id": "demo-claim-current"}))
-    await investigate(repo, settings, "demo-claim-current")
-    context = repo.db.claims_context.find_one({"_id": "demo-claim-current"})
-    assert source_projection(context, before) == before
-    assert "operationalSnapshot" not in context
-    assert context["contextSchemaVersion"] == 2
-    assert repo.db.claims.find_one({"_id": "demo-claim-current"}) == before
-
-
-async def test_refresh_preserves_notes_and_removes_deleted_source_fields(repo, settings):
-    repo.db.claims.update_one(
-        {"_id": "demo-claim-current"}, {"$set": {"sourceExtra": {"value": 1}}}
-    )
-    await investigate(repo, settings, "demo-claim-current")
-    repo.db.claims_context.update_one(
-        {"_id": "demo-claim-current"}, {"$set": {"metadata": {"note": "Keep me"}}}
-    )
-    repo.db.claims.update_one({"_id": "demo-claim-current"}, {"$unset": {"sourceExtra": ""}})
-    await investigate(repo, settings, "demo-claim-current")
-    context = repo.db.claims_context.find_one({"_id": "demo-claim-current"})
-    assert "sourceExtra" not in context
-    assert context["metadata"] == {"note": "Keep me"}

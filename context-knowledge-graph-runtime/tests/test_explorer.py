@@ -8,7 +8,6 @@ from pymongo.errors import OperationFailure
 
 from context_knowledge_graph.api import create_app
 from context_knowledge_graph.explorer import ExploreRequest, build_plan
-from context_knowledge_graph.memory import OptionalMemory
 from context_knowledge_graph.repository import plain
 
 
@@ -87,7 +86,7 @@ def test_failed_native_stage_is_visible_without_leaking_exception(repo, settings
 
     monkeypatch.setattr("context_knowledge_graph.explorer.prepare", fake_prepare)
     monkeypatch.setattr(type(repo.db.rulesSets), "aggregate", fail)
-    with TestClient(create_app(settings, repo, OptionalMemory(settings))) as client:
+    with TestClient(create_app(settings, repo)) as client:
         response = client.post("/api/explorer/run", json={"chapter": "discover"})
         assert response.status_code == 200
         assert '"status": "failed"' in response.text
@@ -156,7 +155,7 @@ def test_single_pass_runs_one_aggregation_without_fake_intermediate_results(
 
     monkeypatch.setattr("context_knowledge_graph.explorer.prepare", fake_prepare)
     monkeypatch.setattr(type(repo.db.rulesSets), "aggregate", aggregate)
-    with TestClient(create_app(settings, repo, OptionalMemory(settings))) as client:
+    with TestClient(create_app(settings, repo)) as client:
         response = client.post(
             "/api/explorer/run", json={"chapter": "discover", "execution_mode": mode}
         )

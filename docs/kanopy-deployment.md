@@ -22,8 +22,8 @@ This file records this app's configuration and launch progress.
 
 [The Drone pipeline](../.drone.yml) builds from `context-knowledge-graph-runtime`,
 publishes a commit-specific image to ECR, and deploys [the staging values](../kanopy/staging.yaml).
-The app runs with LLM and context writes disabled. Optional LLM and memory credentials
-are neither included in the image nor copied into the runtime Secret.
+The app is read-only and needs only the Atlas connection string, which is held in the
+runtime Secret.
 
 The ingress is internal and has no additional MANA authorization-group restriction.
 The application uses its existing synthetic-demo identity; it has no per-user login.

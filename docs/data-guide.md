@@ -4,9 +4,9 @@ Context mirrors verified in Atlas on **2026-10-28**. Scenario and auxiliary-coll
 
 This guide describes all **61 synthetic claims**, their Member/Drug/Plan/PA dependencies, what the fixtures demonstrate, and how they relate to the revised context-layer design. No real member data or healthcare policies are represented. The October 28 migration updated context collections only; operational records were verified unchanged.
 
-For member-facing test questions and evaluator checks, use [the pricing scenarios](pricing-scenarios.md). For the executable demo, see [the project README](../README.md).
+For the executable demo, see [the project README](../README.md).
 
-The current primary runtime view is the [pipeline workbench](demo-guide.md), demonstrating rule selection, versioned relationships, native reranking, and stage-level query inspection. Agent-handler behavior described below remains available in the legacy explorer at `/legacy`. The new workbench performs read-only retrieval; the memory-assisted continuation is a conceptual handoff.
+The runtime view is the [Studio](demo-guide.md): graph traversal, hybrid search with reranking, effective-dated versions, and stored-context lookup, all read-only. The agent-handler behavior described below belonged to the earlier `/legacy` explorer, which was removed in December 2026; the data it wrote remains in Atlas.
 
 The later rule-library expansion adds `context_knowledge_graph_demo.rulesSets`: 3,021 rule-version documents, including 31 curated traversal-strategy documents. MAC version 3 is effective October 1 and extends the copay graph; version 2 retains the earlier topology. These library rules are synthetic retrieval fixtures, not proof of the rules that adjudicated the operational claims. See [the rule migration notes](data-guide.md#fixture-maintenance) and [hybrid demo guide](demo-guide.md#cli-comparison-and-compass-export).
 
@@ -23,7 +23,7 @@ These are three different states:
 | Policies | Six versioned references to synthetic plan benefit configuration | Consult relevant healthcare/business rules and policy versions when needed |
 | Source writes | Operational records are read-only in the current demo | A domain agent may initiate an allowed command through the owning application/service |
 | Warehouse | No warehouse connector or export job | Policy-driven publication of curated business records and outcomes |
-| Hosting | One local Docker application; LangGraph/FastAPI/React | Runtime remains application-owned and portable |
+| Hosting | One local Docker application; FastAPI/React | Runtime remains application-owned and portable |
 
 Independent agent loops and age-based cache refresh are proposed behavior, not implemented features of the current Studio.
 
@@ -51,7 +51,7 @@ The generator has recreated `decision_traces` and `expected_answers` in the demo
 
 All 84 operational documents now have context mirrors. The migration reshaped 54 existing context documents and initialized 30 missing ones. Original context documents are backed up in `context_knowledge_graph_archive.context_mirror_backups`. A future missing context document represents a cache miss, not necessarily missing operational data.
 
-Investigation status changes as the legacy demo runs. A new browser session does not clear shared context; record the context baseline for repeatable evaluations.
+The Studio does not change investigation status; it only reads context documents.
 
 ## 3. Domain records and their roles
 
@@ -127,7 +127,7 @@ These six records reference plan-owned benefit configuration. They are not a loa
 
 ### Curated P01–P16 cases
 
-The UI has human-language questions and background claim selection for these cases. Instructions about source references and recorded/reconstructed evidence are injected by the backend. The [test catalog](pricing-scenarios.md) contains the complete questions and evaluator checks.
+These cases drove the earlier agent explorer. The claims remain in Atlas as fixtures; the Studio does not run them.
 
 | Case | Scenario | Claim references |
 |---|---|---|

@@ -6,20 +6,60 @@ Use the [root README](../README.md) for Docker setup and environment configurati
 
 | Path within the runtime | Responsibility |
 |---|---|
-| `src/context_knowledge_graph/api.py` | FastAPI lifecycle, routes, shared resources, and static UI serving. |
-| `src/context_knowledge_graph/explorer.py` | Studio catalog, request validation, stage plans, and streamed read-only previews. |
+| `src/context_knowledge_graph/api.py` | FastAPI lifecycle, health check, and static UI serving. |
+| `src/context_knowledge_graph/explorer.py` | Studio endpoints: catalog, rule map by date, rule versions, stored-context lookup, and streamed retrieval runs. |
 | `src/context_knowledge_graph/retrieval.py` | Shared hybrid profiles, glossary/context steering, and Compass serialization. |
-| `src/context_knowledge_graph/repository.py` | Atlas access, evidence records, source verification, and legacy context enrichment. |
+| `src/context_knowledge_graph/repository.py` | Atlas client and JSON/digest helpers. |
+| `src/context_knowledge_graph/profiling.py` | Per-stage latency from explain `executionStats` (same-pipeline for ①, component explains for ②). |
+| `src/context_knowledge_graph/indexes.py` | B-tree index specs the Studio relies on, and explain-plan summaries. |
 | `src/context_knowledge_graph/timing.py` | Extract operation-wide server timing from supported execution-stat explains; reject stage estimates and unknown scopes. |
+| `src/context_knowledge_graph/context_schema.py` | Context-mirror document shape used by the migration script. |
 | `src/context_knowledge_graph/config.py` | Configuration and local environment loading. |
-| `web/src/main.jsx`, `web/src/CapabilityGuide.jsx` | Studio UI, document/relationship inspectors, and capability framing. |
-| `web/src/legacy.jsx` | Earlier agent workflow and generated business explanation diagrams. |
-| `src/context_knowledge_graph/agents.py`, `workflow.py` | Legacy domain handlers and LangGraph routing. |
-| `src/context_knowledge_graph/memory.py` | Optional standalone Agent Engine memory SDK adapter. |
-| `src/context_knowledge_graph/scenarios.py` | Human questions and claim references; no expected answers. |
-| `scripts/` | Query comparison, fixture maintenance, and evidence smoke checks. |
+| `web/src/App.jsx` | Page shell, chapter navigation, map loading and layout. |
+| `web/src/chapters.jsx` | The four chapters and their "Under the hood" drawers. |
+| `web/src/RuleMap.jsx`, `web/src/graph.js` | Shared rule map (`@xyflow/react`), top-down DAG layout, highlight logic. |
+| `web/src/RuleCard.jsx` | Rule side card: version timeline, links, raw document. |
+| `scripts/` | Query comparison, index setup, and fixture maintenance. |
 
-Keep the full Python package when sharing: the API imports legacy workflow components even if only the Studio is demonstrated. The main Studio endpoints are `/api/explorer/catalog`, `/api/explorer/prepare`, and `/api/explorer/run`.
+Studio endpoints, all read-only:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/explorer/catalog` | Counts, entry points, search indexes, cases, profiles, featured rules, and claims for the context lookup. |
+| `GET /api/explorer/map?as_of=YYYY-MM-DD` | Curated rules and entry points in force on the date, with their declared links. |
+| `GET /api/explorer/rules/{ruleId}/versions` | Every effective-dated version of one rule, with link target names. |
+| `GET /api/explorer/context/{claimId}` | Exact-key `rule_strategies` lookup by `claimRef` (hit or miss), with timing and query plan. |
+| `POST /api/explorer/prepare`, `POST /api/explorer/run` | Build and stream the entry-point (①) or hybrid (②) retrieval pipelines. The UI sends `execution_mode: "single"` and `server_timing: false`, so each run is one aggregation. |
+| `POST /api/explorer/profile` | Per-stage latency, documents in/out and index use for the pipeline a run executed. |
+| `GET /api/explorer/map/plan?as_of=` | Query plan for the rule-map query (③). |
+
+## Indexes
+
+Every Studio query is served by an index. `scripts/configure_indexes.py` lists the expected B-tree indexes, creates missing ones with `--apply` (metadata only), and re-explains each Studio query to show its plan:
+
+```bash
+uv run python scripts/configure_indexes.py          # preflight
+uv run python scripts/configure_indexes.py --apply  # create missing indexes
+```
+
+| Index | Serves |
+|---|---|
+| `rulesSets.rule_graph_by_id_and_dates` `{ruleId, effEndDate, effStartDate}` | Every `$graphLookup` hop, rule versions (sorted by `effEndDate` to follow the index), version counts |
+| `rulesSets.rule_entry_points_by_domain_and_dates` | Entry-point `$match` (①) |
+| `rulesSets.rule_strategies_by_dates` `{purpose, effEndDate, effStartDate}`, partial on curated rules | Rule map, curated count |
+| `rulesSets.rule_entry_points_by_name` `{entryPoint, ruleName}`, partial on entry points | Rule map entry branch, catalog entry list without an in-memory sort |
+| `rule_strategies.ux_claim_ref` `{claimRef}`, unique | Stored-context lookup (④) |
+
+Hybrid search uses the `aira_rules_lexical` Search index and the `autoEmbed_ruleData` vector index; each branch then fetches its hits by `_id`. Exact vector search over the ~31 filtered curated rules is the right choice at this size; ANN remains the at-scale option.
+
+## How stage latency is measured
+
+Each run executes the pipeline once. The UI then calls `/profile`:
+
+- **① Follow:** one `explain` with `executionStats` of the exact pipeline. Each stage reports a cumulative `executionTimeMillisEstimate`; a stage's own time is the difference from the previous stage. The `$match` row shows its index and keys/docs examined. `$graphLookup` does not report its inner index use in explain, so an `$indexStats` delta taken around the explain shows the lookups on `rule_graph_by_id_and_dates`.
+- **② Find:** Atlas 9.0.9 fails an `executionStats` explain of any two-input `$rankFusion` (`"index" is required`). The profile explains the lexical branch, the vector branch (including query embedding) and the post-fusion stages separately. The post-fusion explain is fed the same 20 fused candidates in fused order; the optimizer folds the first `$limit` into that feed's top-k `$sort`, shown as the `$limit` row. The fusion merge itself is not reported.
+
+Estimates have millisecond resolution, so fast stages show "<1 ms". The app round trip shown beside them adds network and driver time.
 
 ## Local development
 
@@ -46,66 +86,30 @@ npm run build --prefix web
 Backend tests use in-memory synthetic fixtures and do not modify Atlas. With Docker serving port 8080, run Studio browser checks from the `web` directory:
 
 ```bash
-npx playwright test tests/pipeline.spec.js
+npx playwright test
 ```
 
-Playwright is configured to use installed Google Chrome. Studio browser checks use real Atlas retrieval, including embeddings and reranking. The legacy hover test intercepts its investigation endpoint with a browser-only fixture. The separate `tests/explorer.spec.js` suite includes a real Atlas/model investigation that can update synthetic context.
+Set `STUDIO_URL=http://127.0.0.1:8000` to test a local uvicorn server instead. Playwright is configured to use installed Google Chrome. Browser checks use real Atlas retrieval, including embeddings and reranking, and only read data.
 
-The current baseline was checked on October 30, 2026: **54 backend tests and eleven Studio browser tests passed**, alongside lint, frontend build, and Docker checks. This includes purpose/date prefiltering, optional ANN, one-aggregation execution, discovery-only query context, preserved teaching results, latency comparison arithmetic, and evolution 01 server-operation timing with explicit explain overhead. Six hybrid comparisons preserved the pre-change top-20 result sets and first ten candidates; ANN matched filtered exact top-20 results in all six small-fixture comparisons. These are dated observations, not guarantees about a larger deployment or a vector-only recall benchmark.
-
-A separate read-only evidence smoke check is available:
-
-```bash
-uv run python scripts/evaluate_pricing.py
-```
-
-It disables model calls and context writes, checks source resolution/evidence status for P01–P16, and writes `data/pricing-smoke-results.json`. It does not score natural-language answer quality. See the [scenario catalog](pricing-scenarios.md) for evaluator checks and repeat-run logging.
-
-## Legacy agents and optional memory
-
-The `/legacy` route has six roles implemented as methods on one `Agents` object, not independently deployed autonomous agents. The Coordinator routes intent; Claim leads resolution; Member resolves identifiers; Drug, Plan, and PA gather independent evidence concurrently. Claim reconciles supported findings and the Coordinator presents them. PA approval alone does not prove a cost-sharing exception.
-
-Each investigation injects evidence requirements from `scenarios.py` before model interpretation. It distinguishes recorded facts from bounded reconstruction, cites sources, and states missing evidence. Source verification and authorized context enrichment remain separate from model commentary. Operational records remain read-only.
-
-To enable legacy interpretation, configure `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, and `LLM_AUTH_HEADER`, then set `CONTEXT_KNOWLEDGE_GRAPH_USE_LLM=true`. To prevent legacy context enrichment, set `CONTEXT_KNOWLEDGE_GRAPH_CONTEXT_WRITES=false`. The Studio itself never calls the answer LLM or writes business collections.
-
-### Standalone memory adapter
-
-
-The optional `agent-engine-sdk-memory` adapter is isolated in `src/context_knowledge_graph/memory.py`. No Agent Engine agent-runtime SDK is imported.
-
-For existing hosted standalone memory, configure:
-
-```text
-AGENTIC_MEMORY_PROJECT_ID=<memory project>
-AGENTIC_MEMORY_SERVICE_ACCOUNT_TOKEN=<short-lived token>
-```
-
-`AGENTIC_MEMORY_BASE_URL` optionally overrides the gateway. For a local standalone memory backend, set only its OE proxy URL and leave project/token unset. From Docker Desktop, use `host.docker.internal` for a service on your computer, not `localhost`.
-
-This app does not provision the memory service. Each call binds server-derived client/user/agent/session identity. Agent-specific composite memory-owner IDs add separation even if the memory server filters only by user. Reusable business findings travel through shared domain context. Memory is advisory and never overrides current pricing evidence. The UI reports unconfigured/unavailable memory explicitly. Background extraction and publishing trusted procedural/taxonomic records require separate memory-server configuration. Token rotation is an external responsibility.
-
-Official reference: https://www.mongodb.com/docs/agentengine/add-features/memory-only/
+The current baseline was checked on December 17, 2026: **39 backend tests and 5 Studio browser tests passed** against the `aira_context_demo` fixtures, alongside lint and the frontend build.
 
 ## Persistence and extension points
 
 
-The application does not configure a workflow checkpointer, SQLite database, or persistent Docker volume. Legacy investigations execute with request-local workflow state. This is a **single-process, single-replica synthetic demo**; capacity coordination, authenticated end-user identity, and per-client authorization remain extension points. Business context in Atlas and optional managed agent memory are separate from workflow checkpointing.
+The application keeps no local state and never writes to Atlas. This is a **single-process, single-replica synthetic demo**; authenticated end-user identity and per-client authorization remain extension points. The Compose port is bound only to your computer.
 
-The API uses a fixed synthetic-demo identity without authentication. The Compose port is bound only to your computer. Domain-specific context-write rules and operational read-only access remain enforced by the application.
-
-Cancellation/timeouts do not undo context writes that already completed. Runtime events are request-scoped telemetry, not hidden model reasoning. New session IDs isolate conversational memory; they do not reset shared business context.
+The earlier LangGraph agent explorer (`/legacy`), its LLM and memory adapters, and the pricing smoke script were removed in December 2026. Use git history if you need them.
 
 
 ## Search performance controls
 
-Shared retrieval uses purpose/date prefilters inside Vector Search with a fixed 50-result branch budget. `vector_mode` selects `exact` (default) or `ann`; `num_candidates` defaults to 1,000 for ANN. The main UI always sends `execution_mode: "preview"` for teaching runs. A separate **Run full pipeline** button sends `execution_mode: "single"` and records the final aggregation latency separately, preserving teaching rows and timings. The comparison uses summed preview query times versus the full aggregation time, supports either timing direction, and resets on query changes. Single-pass API streams mark intermediate stages as included without supplying rows or stage timings; the final event reports one aggregation and total pipeline elapsed time. Existing rerank limits remain 20 hybrid candidates → first 10 reranked → top 3 graph seeds.
+Shared retrieval uses purpose/date prefilters inside Vector Search with a fixed 50-result branch budget. `vector_mode` selects `exact` (default) or `ann`; `num_candidates` defaults to 1,000 for ANN. The UI sends `execution_mode: "single"`; the API still accepts `"preview"` for cumulative stage previews. Single-pass API streams mark intermediate stages as included without supplying rows or stage timings; the final event reports one aggregation and total pipeline elapsed time. Existing rerank limits remain 20 hybrid candidates → first 10 reranked → top 3 graph seeds.
 
 Search-index migration and result comparison are explicit CLI operations documented in the [demo guide](demo-guide.md#reproduce-the-retrieval-comparison). They are never triggered by opening the UI. Ordinary rule traversal and entry-point indexes are separate from the Search indexes.
 
 
-## Database timing in evolution 01
+## Database timing for entry-point runs (①)
 
-Known-entry-point runs retain `elapsedMs` for the normal result-query app timing, measured before any explain. A separate bounded execution-stat explain supplies `serverTiming` (`elapsedMs`, `source`, `resolution`, `measurement`, and `scope`) for each completed stage. Completion events report `explainCalls` separately from result `aggregationCalls`. Only evolution 01 requests these diagnostics; hybrid behavior is unchanged.
+Known-entry-point runs retain `elapsedMs` for the normal result-query app timing, measured before any explain. A separate bounded execution-stat explain supplies `serverTiming` (`elapsedMs`, `source`, `resolution`, `measurement`, and `scope`) for each completed stage. Completion events report `explainCalls` separately from result `aggregationCalls`. Only entry-point runs request these diagnostics; hybrid behavior is unchanged.
 
 Operation counters prefer microsecond precision, support millisecond counters with their stated resolution, and reject unsupported sharded layouts, failed stats, invalid numeric values, or estimate-only output. Explain failure does not discard result rows or leak server exception details. The UI's primary domain comparison never falls back to app timing. This is an additional explain execution, not same-run profiling; no database profiling setting is changed.

@@ -18,15 +18,8 @@ def settings():
         mongo_uri="mongodb://unused",
         database="context_knowledge_graph_demo",
         lexical_index="context_knowledge_graph_rules_lexical",
-        llm_key="",
-        use_llm=False,
-        enable_context_writes=True,
         demo_mode=True,
         max_runs=4,
-        run_timeout=180,
-        memory_url="",
-        memory_project="",
-        memory_token="",
     )
 
 

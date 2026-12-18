@@ -1,6 +1,6 @@
 # Context Knowledge Graph
 
-A local Context Engineering Studio that demonstrates MongoDB document modeling, hybrid search, reranking, and versioned rule relationships using synthetic pharmacy-pricing data.
+A local Context Engineering Studio that shows how an AI agent finds the right rules in MongoDB: graph traversal (KAG), hybrid search with reranking (RAG), effective-dated rule versions, and stored-context lookup (CAG), using synthetic pharmacy-pricing data.
 
 ## Before you start
 
@@ -12,7 +12,7 @@ You need:
 
 The app does not load the complete dataset or provision Atlas automatically. For the quickest setup, connect to an existing demo deployment. An empty database will not run the demonstration; index definitions alone do not supply the sample data.
 
-You do not need a separate Python or Node installation, an answer-LLM API key, or a memory service to launch the Studio with Docker.
+You do not need a separate Python or Node installation, an LLM API key, or a memory service to launch the Studio with Docker.
 
 ## Launch the Studio
 
@@ -37,7 +37,7 @@ CONTEXT_KNOWLEDGE_GRAPH_LEXICAL_INDEX=<existing lexical search index name>
 
 Use the actual names supplied with your demo database access. The database and lexical-index names in `.env.example` are examples; they do not create or rename anything in Atlas.
 
-Leave the other template defaults unchanged for Studio-only use: `CONTEXT_KNOWLEDGE_GRAPH_USE_LLM=false`, `CONTEXT_KNOWLEDGE_GRAPH_CONTEXT_WRITES=false`, and the optional LLM/memory credentials blank.
+Leave the other template defaults unchanged.
 
 The demo also expects a Vector Search index named `autoEmbed_ruleData`, including purpose and effective-date filters, and support for native hybrid search, automated embeddings, and `$rerank`. If you need to configure the indexes, use the [index setup notes](docs/demo-guide.md#context-model-and-limits), [lexical definition](context-knowledge-graph-runtime/demo/hybrid-search/lexical-index.json), and [vector definition](context-knowledge-graph-runtime/demo/hybrid-search/vector-index.json).
 
@@ -59,11 +59,14 @@ docker compose down
 
 ## Explore the demo
 
-- **01 — Domain entry points:** select effective-dated starting rules with `$match`, then follow declared dependencies with `$graphLookup`.
-- **02 — Discover and traverse:** combine lexical and semantic retrieval, rerank candidates, and expand their relationships. Query context explains the differences between retrieval profiles.
-- **03 — Reuse what you know:** a conceptual memory-integration walkthrough; it does not call a memory service.
+The page tells one story in four chapters. Every chapter draws on the same rule map, so a newcomer sees where each retrieval starts and what it reaches.
 
-**Run pipeline** shows individual stage previews. **Run full pipeline**, to the right of the last stage, executes one complete aggregation and compares its latency with the preview total. Evolution 01 uses server-reported timings from separate execution-stat explains, with app time shown separately; evolution 02 retains app-observed timing. Hover or focus a graph box to highlight its outgoing connections.
+- **① Follow the links (KAG):** start at the Pricing entry points and follow declared rule relationships with `$graphLookup`, hop by hop.
+- **② Find a starting point (RAG + KAG):** hybrid search (`$rankFusion` of lexical and vector search) plus `$rerank` picks three starting rules. For the OOPM question, one lands mid-graph rather than at an entry point. `$graphLookup` then follows their links.
+- **③ Travel in time:** move the claim date and the map shows only the rule versions and links in force that day. The fee-cap and MAC cards show the same rule changing across versions.
+- **④ Reuse what is known (CAG):** fetch a claim's stored context by key, with no search and no walk. A claim with nothing stored shows the fall-back to ②.
+
+Click any rule to see its versions, links and raw document. **Under the hood** in each chapter holds the Compass pipeline, stage timings and the search controls.
 
 The Studio reads business data without modifying it. Retrieved rules are candidate evidence, not proof that they determined a recorded claim payment.
 
@@ -71,8 +74,7 @@ The Studio reads business data without modifying it. Retrieved rules are candida
 
 | Guide | Purpose |
 |---|---|
-| [Demo guide](docs/demo-guide.md) | Rehearsal, retrieval profiles, index setup, and Compass pipelines. |
+| [Demo guide](docs/demo-guide.md) | Five-minute talk track, index setup, and Compass pipelines. |
 | [Data guide](docs/data-guide.md) | Document models, fixture inventory, and maintenance scripts. |
-| [Pricing scenarios](docs/pricing-scenarios.md) | Repeatable questions and evaluator checks for the optional legacy agent demo. |
-| [Development guide](docs/development.md) | Code structure, local development, testing, and optional legacy agents/memory. |
+| [Development guide](docs/development.md) | Code structure, local development, and testing. |
 | [Kanopy deployment](docs/kanopy-deployment.md) | Company demo configuration, verified launch progress, and remaining deployment steps. |

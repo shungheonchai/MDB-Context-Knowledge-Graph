@@ -128,6 +128,23 @@ All three are needed because outbound connections can use the staging cluster's
 NAT gateways. Each `/32` allows just one address. These entries permit network
 reachability; Atlas database authentication and TLS remain required.
 
+## Release 3 — December 17, 2026
+
+Dependency security patch; no application changes.
+
+- Commit `9bbeade`, pushed to `main`. Drone built and deployed it, and the image is
+  `795250896452.dkr.ecr.us-east-1.amazonaws.com/sa-demo/context-knowledge-graph:git-9bbeade`.
+- Closed all four open Dependabot alerts: `vite` 7.3.7 to 7.3.8 (critical, dev server),
+  `semver` 6.3.1 to 6.3.2 (medium, build time), `dnspython` 2.9.0 to 2.9.2 (high, runtime)
+  and `opentelemetry-api` 1.45.1 to 1.46.2 (medium, runtime; installed through FastAPI).
+  `npm audit` reports 0 vulnerabilities and GitHub reports 0 open alerts.
+- Before pushing: 39 backend tests, lint, lockfile check, frontend build, and 5 browser tests
+  against Atlas. The newer OpenTelemetry release adds a deprecation warning raised inside
+  FastAPI's own telemetry module; it does not affect behavior.
+- Rollout succeeded with one pod Running and zero restarts. In-pod checks returned the same
+  results as Release 2 (catalog 3,021 / 31, map 31 rules, stored-context hit, chapter ① and
+  ② runs and profiles), and the pod reports `dnspython 2.9.2` and `opentelemetry-api 1.46.2`.
+
 ## Release procedure
 
 1. Add the approved company URL as a separate remote named `kanopy`, preserving

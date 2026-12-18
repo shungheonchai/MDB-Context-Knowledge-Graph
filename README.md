@@ -41,6 +41,15 @@ Leave the other template defaults unchanged.
 
 The demo also expects a Vector Search index named `autoEmbed_ruleData`, including purpose and effective-date filters, and support for native hybrid search, automated embeddings, and `$rerank`. If you need to configure the indexes, use the [index setup notes](docs/demo-guide.md#context-model-and-limits), [lexical definition](context-knowledge-graph-runtime/demo/hybrid-search/lexical-index.json), and [vector definition](context-knowledge-graph-runtime/demo/hybrid-search/vector-index.json).
 
+The Studio also needs five ordinary indexes so that no query reads a whole collection. Three were added in December 2026 to replace collection scans. From `context-knowledge-graph-runtime`, check them and create any that are missing:
+
+```bash
+uv run python scripts/configure_indexes.py          # preflight: lists indexes and query plans
+uv run python scripts/configure_indexes.py --apply  # create missing indexes (metadata only)
+```
+
+See [the data guide](docs/data-guide.md#indexes-added-to-avoid-collection-scans-december-17-2026) for what each index replaced.
+
 ### 3. Start the app
 
 ```bash

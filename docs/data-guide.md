@@ -16,16 +16,16 @@ These are three different states:
 
 | Area | Verified current state | Proposed direction |
 |---|---|---|
-| Domain components | Six roles implemented as methods on one `Agents` object, with application-defined routing | Independent decision loops, scoped tools, state, and private memory for each domain agent |
-| Memory | Standalone memory SDK adapter exists; this data inventory does not prove a memory service is connected or populated | Consult individual semantic and procedural memory first for established knowledge and investigation procedures |
-| Context collections | Shared operational snapshots plus attributed enrichments; current reads also check raw source data | Shared runtime cache that reduces expensive mainframe/tool/MCP reads when evidence is sufficiently fresh |
-| Freshness | Current code compares source facts during reads and before context writes | Field/question-aware freshness budgets, selective refresh, and event-driven invalidation |
+| Domain components | None in the runtime. The Studio is read-only retrieval; the earlier `Agents` object and LangGraph routing were removed in December 2026 | Independent decision loops, scoped tools, state, and private memory for each domain agent |
+| Memory | No memory service or adapter. Chapter ④ demonstrates context reuse with an exact-key lookup of stored `rule_strategies` documents | Consult individual semantic and procedural memory first for established knowledge and investigation procedures |
+| Context collections | Shared operational snapshots plus attributed enrichments, written by earlier runs and read as-is | Shared runtime cache that reduces expensive mainframe/tool/MCP reads when evidence is sufficiently fresh |
+| Freshness | Not checked by the Studio; existing `freshness` fields are informational | Field/question-aware freshness budgets, selective refresh, and event-driven invalidation |
 | Policies | Six versioned references to synthetic plan benefit configuration | Consult relevant healthcare/business rules and policy versions when needed |
 | Source writes | Operational records are read-only in the current demo | A domain agent may initiate an allowed command through the owning application/service |
 | Warehouse | No warehouse connector or export job | Policy-driven publication of curated business records and outcomes |
 | Hosting | One local Docker application; FastAPI/React | Runtime remains application-owned and portable |
 
-Independent agent loops and age-based cache refresh are proposed behavior, not implemented features of the current Studio.
+Independent agent loops, source verification and age-based cache refresh are proposed behavior, not features of the current Studio.
 
 ## 2. Collection inventory
 
@@ -46,12 +46,26 @@ Database: `context_knowledge_graph_demo`.
 | `context_knowledge_graph_demo.expected_answers` | 52 | Generator-created evaluator data; exclude from agent access |
 | `context_knowledge_graph_archive.decision_traces` | 35 | Earlier archived source artifacts |
 | `context_knowledge_graph_eval.expected_answers` | 35 | Earlier isolated evaluator fixtures |
+| `context_knowledge_graph_demo.rule_strategies` | 12 | Stored rule context per claim (`claimRef`, entry rules, nodes, edges). Chapter ④ looks these up by `claimRef` |
+| `context_knowledge_graph_demo.strategy_evidence` | 12 | Source values each stored strategy needs, keyed by `claimRef`; not read by the Studio |
 
 The generator has recreated `decision_traces` and `expected_answers` in the demo database after the earlier migration. Their existence does not reinstate standalone agent-decision traces as the target architecture. Both current and archived copies can overlap; do not add their counts as though they were all distinct cases. The runtime does not query either expected-answer collection. Keep evaluator-only content outside agent retrieval, including this guide’s expected checks.
 
 All 84 operational documents now have context mirrors. The migration reshaped 54 existing context documents and initialized 30 missing ones. Original context documents are backed up in `context_knowledge_graph_archive.context_mirror_backups`. A future missing context document represents a cache miss, not necessarily missing operational data.
 
 The Studio does not change investigation status; it only reads context documents.
+
+### Indexes added to avoid collection scans (December 17, 2026)
+
+Before Release 2, four Studio queries read whole collections: the rule map read all 3,021 `rulesSets` documents to return 31, the catalog's entry-point list and curated-rule count each scanned `rulesSets` too, and the stored-context lookup scanned `rule_strategies`. Three indexes were added to the deployed database with `scripts/configure_indexes.py --apply`. They are metadata only; no document changed.
+
+| New index | Keys | Replaces | Plan after |
+|---|---|---|---|
+| `rulesSets.rule_strategies_by_dates` | `{purpose, effEndDate, effStartDate}`, partial on `purpose: "traversal-strategy"` | Collection scan of 3,021 documents for the rule map and curated count | `IXSCAN`, 31 keys |
+| `rulesSets.rule_entry_points_by_name` | `{entryPoint, ruleName}`, partial on `entryPoint: true` | Collection scan plus in-memory sort for the catalog entry list; the map's entry-point branch | `IXSCAN`, 7 keys, no sort |
+| `rule_strategies.ux_claim_ref` | `{claimRef}`, unique | Collection scan of 12 documents for chapter ④ | `EXPRESS_IXSCAN`, 1 key, 1 document |
+
+The rule map's `$or` now uses one partial index per branch. The existing `rule_graph_by_id_and_dates` and `rule_entry_points_by_domain_and_dates` indexes already served `$graphLookup` and the entry-point `$match`. Two in-memory sorts were removed in code rather than with indexes: the entry-point pipeline no longer has a cosmetic `$sort`, and rule versions sort by `effEndDate`, which follows `rule_graph_by_id_and_dates`. Run the script without `--apply` to re-check every Studio query plan; it reports the number of collection scans. A new deployment needs these indexes before the Studio is used.
 
 ## 3. Domain records and their roles
 
@@ -150,7 +164,7 @@ These cases drove the earlier agent explorer. The claims remain in Atlas as fixt
 
 ### Additional data-backed storylines
 
-The Appendix inventories every claim, including cases outside P01–P16. These additional storylines have data in Atlas, but their presence does not imply completed automated evaluation. To test a comparison not in the curated dropdown, include the relevant claim IDs in the question; the current coordinator gives explicit references precedence over the selected scenario.
+The Appendix inventories every claim, including cases outside P01–P16. These additional storylines have data in Atlas, but their presence does not imply completed automated evaluation.
 
 | Storyline | Records | What to investigate |
 |---|---|---|
@@ -213,11 +227,11 @@ Refreshing or evicting cached source facts must preserve any annotations or find
 
 Cache age, source version, business effective time, and the question’s freshness requirement are different dimensions. A cache miss, expired budget, source-change notification, or decision-critical field can trigger selective source retrieval. An unavailable source should lead to an explicit limitation or allowed stale response under policy, not an invented verification time.
 
-The current runtime still verifies operational data on reads and before writes. It does not yet implement these age budgets, mainframe load reduction, automatic event invalidation, or memory-first source selection.
+The current runtime only reads. It does not verify source data, and it does not implement these age budgets, mainframe load reduction, automatic event invalidation, or memory-first source selection.
 
 ### Mainframe write-back and warehouse publication
 
-The target agent can choose a permitted command or scheduled export using its procedure. Authoritative source changes go through the owning domain service/API, with validation, attribution, and any required approval. A user-reported circumstance is not a committed source change. Warehouse publication uses a defined ingestion contract, idempotent batches/checkpoints, and explicit destination/scope. Neither path exists in the current query-only source adapter.
+The target agent can choose a permitted command or scheduled export using its procedure. Authoritative source changes go through the owning domain service/API, with validation, attribution, and any required approval. A user-reported circumstance is not a committed source change. Warehouse publication uses a defined ingestion contract, idempotent batches/checkpoints, and explicit destination/scope. Neither path exists in the current read-only Studio.
 
 ## 6. Proposed demonstrations that still need fixtures or behavior
 
@@ -238,14 +252,14 @@ These are design targets, not new claims, seeded memories, implemented backend f
 
 ## 7. Evidence and evaluation boundaries
 
-- P01–P16 are the curated runtime/test catalog; extra fixtures can be selected individually through fallback scenarios. Their full behavior is not automatically validated by being in the dropdown.
-- Original source decision artifacts can exist inside `claims_context.investigation.recordedSourceEvidence`, in the generator’s `decision_traces`, and in the archive database. The current repository prefers embedded source evidence, then an exact current trace reference, then the archive fallback. Copies may overlap; retain provenance and inspect which version was used.
-- A recorded source artifact describes synthetic adjudication. Model commentary or runtime events describe a later investigation. Neither is private chain-of-thought.
+- P01–P16 were the earlier agent explorer's curated test catalog. The claims remain as fixtures; the Studio does not run or validate them.
+- Original source decision artifacts can exist inside `claims_context.investigation.recordedSourceEvidence`, in the generator’s `decision_traces`, and in the archive database. The earlier agent runtime preferred embedded source evidence, then an exact current trace reference, then the archive fallback. Copies may overlap; retain provenance and inspect which version was used.
+- A recorded source artifact describes synthetic adjudication. Model commentary or runtime events from earlier agent runs describe a later investigation. Neither is private chain-of-thought.
 - Existing `rules_policies` documents reference synthetic plan configuration; a matching rule alone does not prove historical rule selection.
 - Partial source traces can establish only an outcome and missing inputs. Resolved identities may permit a supported reconstruction, but do not manufacture a recorded decision or historical accumulator.
 - Evaluation records and evaluator checks must remain outside agent retrieval. This guide is for developers/evaluators; do not load it wholesale as agent memory or a knowledge corpus.
 - Money is stored in integer cents and percentages can use basis points. A 2,000-basis-point coinsurance rate is 20%; an 8,000-basis-point price exception is 80% of the default price.
-- The local memory adapter’s existence does not establish connected memory, seeded knowledge, durable extraction, or isolation verified against a live service. This inventory did not call a memory service.
+- No memory service is connected. The stored strategies used by chapter ④ are fixtures, not extracted or seeded memory.
 
 ## Appendix A. Every claim and what it contains
 
@@ -407,6 +421,7 @@ Run commands from `context-knowledge-graph-runtime`. Each script defaults to rea
 
 | Script | Purpose |
 |---|---|
+| `scripts/configure_indexes.py` | List the B-tree indexes the Studio needs, create missing ones with `--apply` (metadata only), and explain every Studio query to confirm none is a collection scan. |
 | `scripts/configure_vector_index.py` | Add purpose/date Vector Search filters while preserving embedding configuration; use `--apply` only after reviewing preflight. |
 | `scripts/migrate_rule_fields.py` | Remove obsolete `ref`, flatten `meta` into the root, and reject field collisions. Preserve IDs, rule content, and declared relationships. |
 | `scripts/migrate_context_mirrors.py` | Mirror every operational field at the context root, retain enrichments, track source field names, and remove the old wrapper. Reject collisions and verify operational hashes remain unchanged. |
@@ -414,6 +429,7 @@ Run commands from `context-knowledge-graph-runtime`. Each script defaults to rea
 | `scripts/seed_rule_version_example.py` | Add isolated specialty fee-cap versions with caps 150 / 125 / 100 and exclusive boundaries at May 1 and September 1. |
 
 ```bash
+uv run python scripts/configure_indexes.py
 uv run python scripts/migrate_rule_fields.py
 uv run python scripts/migrate_context_mirrors.py
 uv run python scripts/expand_rule_graph.py
